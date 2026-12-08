@@ -3232,6 +3232,7 @@ struct image
 
 #ifdef USE_CAIRO
   void *cr_data;
+  void *cr_surface;
 #endif
 #ifdef HAVE_X_WINDOWS
   /* X images of the image, corresponding to the above Pixmaps.

@@ -2035,7 +2035,7 @@ a buffer or a string.  But this is deprecated.  */)
 	   || EQ (max_secs, make_fixnum (0))
 	   || EQ (max_costs, make_fixnum (0)))
     {
-      replace_range (min_a, min_a + size_a, source, true, false, inh);
+      replace_range (min_a, min_a + size_a, source, true, inh, false);
       return Qt;
     }
 
@@ -2071,7 +2071,7 @@ a buffer or a string.  But this is deprecated.  */)
   if (!b)
     {
       Lisp_Object workbuf
-	= code_conversion_save (true, STRING_MULTIBYTE (source));
+	= code_conversion_save (STRING_MULTIBYTE (source));
       b = XBUFFER (workbuf);
       set_buffer_internal (b);
       CALLN (Finsert, source);
@@ -2157,7 +2157,7 @@ a buffer or a string.  But this is deprecated.  */)
       Lisp_Object src = CALLN (Fvector, source_buffer,
 			       make_fixnum (BUF_BEGV (b)),
 			       make_fixnum (BUF_ZV (b)));
-      replace_range (min_a, min_a + size_a, src, true, false, inh);
+      replace_range (min_a, min_a + size_a, src, true, inh, false);
       return unbind_to (count, Qnil);
     }
 
@@ -2206,7 +2206,7 @@ a buffer or a string.  But this is deprecated.  */)
           eassert (beg_a < end_a || beg_b < end_b);
           ASET (src, 1, make_fixed_natnum (beg_b));
           ASET (src, 2, make_fixed_natnum (end_b));
-          replace_range (beg_a, end_a, src, true, false, inh);
+          replace_range (beg_a, end_a, src, true, inh, false);
 	}
       --i;
       --j;
@@ -2630,7 +2630,7 @@ It returns the number of characters changed.  */)
 		  update_compositions (pos, pos + 1, CHECK_BORDER);
 
 #ifdef HAVE_TREE_SITTER
-		  /* In the previous branch, replace_range() notifies
+		  /* In the previous branch, replace_range notifies
                      changes to tree-sitter, but in this branch, we
                      modified buffer content manually, so we need to
                      notify tree-sitter manually.  */
@@ -4055,9 +4055,9 @@ styled_format (ptrdiff_t nargs, Lisp_Object *args, bool message)
 		  if (!HAVE_PRINTF_B_CONVERSION_SPECIFIER
 		      && (conversion == 'b' || conversion == 'B'))
 		    {
-		      int bit_width = stdc_bit_width (x);
+		      c_bit_width_t bit_width = stdc_bit_width (x);
 		      char *bits = p + negative;
-		      int nbits = bit_width ? bit_width : prec < 0;
+		      c_bit_width_t nbits = bit_width ? bit_width : prec < 0;
 		      for (int i = 0; i < nbits; i++)
 			bits[i] = ((x >> (nbits - (i + 1))) & 1) + '0';
 		      bits[nbits] = '\0';

@@ -282,8 +282,7 @@ pair of the form (KEY VALUE).  The following KEYs are defined:
     - \"%t\" is replaced by the temporary file name produced with
       `tramp-make-tramp-temp-file'.
     - \"%k\" indicates the keep-date parameter of a program, if exists.
-    - \"%c\" adds additional `tramp-ssh-controlmaster-options'
-      options for the first hop.
+    - \"%c\" calls `tramp-ssh-or-plink-options' for the first hop.
     - \"%n\" expands to \"2>/dev/null\".
     - \"%w\" is replaced by the `tramp-ssh-setenv-term'
       argument if it is supported.
@@ -1899,7 +1898,6 @@ default values are used."
 			:port port :localname localname :hop hop))
 	  ;; The method must be known.
 	  (unless (or nodefault non-essential
-		      (string-equal method tramp-archive-method)
 		      (assoc method tramp-methods))
 	    (tramp-user-error
 	     v "Method `%s' is not known" method))
@@ -2018,17 +2016,11 @@ expected to be a string, which will be used."
 	   ((stringp localname) localname)
 	   (t nil)))
     (when hop
-      ;; Do not keep the hop for the "archive" method.
-      (when (string-equal method tramp-archive-method)
-	(setq hop nil))
       ;; Keep hop in file name for completion or when indicated.
       (unless (or minibuffer-completing-file-name tramp-show-ad-hoc-proxies)
 	(setq hop nil))
       ;; Assure that the hops are in `tramp-default-proxies-alist'.
-      ;; In tramp-archive.el, the slot `hop' is used for the archive
-      ;; file name.
-      (unless (or minibuffer-completing-file-name
-		  (string-equal method tramp-archive-method))
+      (unless minibuffer-completing-file-name
 	(tramp-add-hops vec)))
 
     ;; Unless `tramp-syntax' is `simplified', we need a method.
@@ -2463,7 +2455,6 @@ arguments to pass to the OPERATION."
 	  `(tramp-file-name-handler
 	    tramp-vc-file-name-handler
 	    tramp-completion-file-name-handler
-	    tramp-archive-file-name-handler
 	    tramp-crypt-file-name-handler
 	    cygwin-mount-name-hook-function
 	    cygwin-mount-map-drive-hook-function
@@ -2841,8 +2832,6 @@ Falls back to normal file name handler if no Tramp file name handler exists."
     ;; might be an older, incompatible version active.  We try to
     ;; overload this.
     (let ((default-directory temporary-file-directory))
-      (when (bound-and-true-p tramp-archive-autoload)
-	(load "tramp-archive" 'noerror 'nomessage))
       (load "tramp" 'noerror 'nomessage)))
   (apply operation args)))
 
@@ -2893,8 +2882,7 @@ remote file names."
   (tramp-unload-file-name-handlers)
 
   ;; Add the handlers.  We do not add anything to the `operations'
-  ;; property of `tramp-file-name-handler',
-  ;; `tramp-archive-file-name-handler' and
+  ;; property of `tramp-file-name-handler' and
   ;; `tramp-crypt-file-name-handler', this shall be done by the
   ;; respective foreign handlers.
   (add-to-list 'file-name-handler-alist
@@ -2912,15 +2900,6 @@ remote file names."
   ;; Mark `operations' the handler is responsible for.
   (put #'tramp-completion-file-name-handler 'operations
        (mapcar #'car tramp-completion-file-name-handler-alist))
-
-  ;; After unloading, `tramp-archive-enabled' might not be defined.
-  (when (and (bound-and-true-p tramp-archive-enabled)
-             ;; Don't burp during boostrap when `tramp-loaddefs.el' isn't built.
-             (boundp 'tramp-archive-file-name-regexp))
-    (add-to-list 'file-name-handler-alist
-	         (cons tramp-archive-file-name-regexp
-		       #'tramp-archive-file-name-handler))
-    (put #'tramp-archive-file-name-handler 'safe-magic t))
 
   ;; If jka-compr or epa-file are already loaded, move them to the
   ;; front of `file-name-handler-alist'.
@@ -4065,6 +4044,9 @@ that a stderr file is supported.  BODY is the backend specific code."
 	   (signal 'wrong-type-argument (list #'bufferp buffer)))
 	 (unless (or (consp command) (and ,null-command (null command)))
 	   (signal 'wrong-type-argument (list #'consp command)))
+	 (dolist (arg command)
+	   (unless (stringp arg)
+	     (signal 'wrong-type-argument (list #'stringp arg))))
 	 (unless (or (null coding)
 		     (and (symbolp coding) (memq coding coding-system-list))
 		     (and (consp coding)
@@ -4614,8 +4596,8 @@ Let-bind it when necessary.")
   "Like `file-name-case-insensitive-p' for Tramp files."
   ;; We make it a connection property, assuming that all file systems
   ;; on the remote host behave similar.  This might be wrong for
-  ;; mounted NFS directories or SMB/AFP shares; such more granular
-  ;; tests will be added in case they are needed.
+  ;; mounted NFS directories or SMB shares; such more granular tests
+  ;; will be added in case they are needed.
   (setq filename (expand-file-name filename))
   (with-parsed-tramp-file-name filename nil
     (or ;; Maybe there is a default value.
@@ -5141,8 +5123,11 @@ It is not guaranteed, that all process attributes as described in
          (connection-local-criteria-for-default-directory))
         ;; (pop-to-buffer (current-buffer))
         (when (zerop
-               (apply
-                #'process-file "ps" nil t nil tramp-process-attributes-ps-args))
+	       (let ((process-environment
+		      (cons "COLUMNS=4096" process-environment)))
+		 (apply
+                  #'process-file
+		  "ps" nil t nil tramp-process-attributes-ps-args)))
           (let (result res)
             (goto-char (point-min))
             (while (not (eobp))
@@ -5657,17 +5642,12 @@ processes."
 		(tramp-compat-make-temp-name))))
 	   (options
 	    (when sh-file-name-handler-p
-	      (tramp-compat-funcall 'tramp-ssh-controlmaster-options v)))
+	      (tramp-compat-funcall 'tramp-ssh-or-plink-options v)))
 	   (device
 	    (when adb-file-name-handler-p
 	      (tramp-compat-funcall 'tramp-adb-get-device v)))
            (pta (unless (eq connection-type 'pipe) "-t"))
 	   login-args p)
-
-      ;; Command could be too long, for example due to a longish PATH.
-      (when (and sh-file-name-handler-p
-		 (length> (string-join command) (tramp-get-remote-pipe-buf v)))
-	(signal 'error (cons "Command too long:" command)))
 
       (setq
        ;; Replace `login-args' place holders.  Split ControlMaster
@@ -6596,15 +6576,17 @@ Expects the output of PROC to be sent to the current buffer.  Returns
 the string that matched, or nil.  Waits indefinitely if TIMEOUT is
 nil."
   (let ((found (tramp-check-for-regexp proc regexp)))
-    (with-tramp-timeout (timeout)
-      (while (not found)
-	;; This is needed to yield the CPU, otherwise we'll see 100% CPU load.
-	(sit-for 0 'nodisp)
-	(tramp-accept-process-output proc)
-	(unless (process-live-p proc)
-	  (tramp-error-with-buffer
-	   nil proc 'remote-file-error "Process has died"))
-	(setq found (tramp-check-for-regexp proc regexp))))
+    (with-tramp-suspended-timers
+      (with-tramp-timeout (timeout)
+	(while (not found)
+	  ;; This is needed to yield the CPU, otherwise we'll see 100%
+	  ;; CPU load.
+	  (sit-for 0 'nodisp)
+	  (tramp-accept-process-output proc)
+	  (unless (process-live-p proc)
+	    (tramp-error-with-buffer
+	     nil proc 'remote-file-error "Process has died"))
+	  (setq found (tramp-check-for-regexp proc regexp)))))
     ;; The process could have timed out, for example due to session
     ;; timeout of sudo.  The process buffer does not exist any longer then.
     (ignore-errors
@@ -6990,13 +6972,14 @@ to cache the result.  Return the modified ATTR."
 	       ;; Convert directory indication bit.
 	       (when (string-prefix-p "d" (nth 8 attr))
 		 (setcar attr t))
-	       ;; Convert symlink from `tramp-do-file-attributes-with-stat'.
+	       ;; Convert symlink from `tramp-do-file-attributes-with-stat'
+	       ;; and `tramp-sudoedit-handle-file-attributes'.
 	       ;; Decode also multibyte string.
 	       (when (consp (car attr))
 		 (setcar attr
 			 (and (stringp (caar attr))
 			      (string-match
-			       (rx (+ nonl) " -> " nonl (group (+ nonl)) nonl)
+			       (rx bos (+ nonl) " -> " (group (+ nonl)) eos)
 			       (caar attr))
 			      (decode-coding-string
 			       (match-string 1 (caar attr)) 'utf-8))))
@@ -7634,6 +7617,13 @@ If VEC is `tramp-null-hop', return local null device."
     (with-tramp-connection-property vec "null-device"
       (let ((default-directory (tramp-make-tramp-file-name vec)))
         (null-device)))))
+
+;; Emacs <= 31 has this function in the `after-init-hook'.
+(add-hook
+ 'tramp-unload-hook
+ (lambda ()
+   (remove-hook
+    'after-init-hook 'tramp-register-archive-autoload-file-name-handler)))
 
 ;; Checklist for `tramp-unload-hook'
 ;; - Unload all `tramp-*' packages

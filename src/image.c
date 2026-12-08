@@ -391,6 +391,7 @@ cr_put_image_to_cr_data (struct image *img)
   if (surface)
     {
       pattern = cairo_pattern_create_for_surface (surface);
+
       if (img->cr_data)
 	{
 	  cairo_matrix_t matrix;
@@ -400,10 +401,42 @@ cr_put_image_to_cr_data (struct image *img)
             (pattern, cairo_pattern_get_filter (img->cr_data));
 	  cairo_pattern_destroy (img->cr_data);
 	}
+
       cairo_surface_destroy (surface);
+      surface = NULL;
+    }
+
+  bool is_canvas = EQ (image_spec_value (img->spec, QCtype, NULL), Qcanvas);
+
+  if (pattern && !is_canvas)
+    {
+      cairo_pattern_get_surface (pattern, &surface);
+
+      /* Allocate a new surface and paint this pattern on it.
+
+	 This is used as a rendering optimization for `x_cr_draw_image'
+	 and `pgtk_cr_draw_image', because in Cairo drawing surfaces is
+	 much faster than drawing patterns.  */
+
+      cairo_format_t format = cairo_image_surface_get_format (surface);
+
+      surface = cairo_surface_create_similar_image (surface, format,
+						    img->width, img->height);
+
+      cairo_t *cr = cairo_create (surface);
+
+      cairo_set_source (cr, pattern);
+      cairo_paint (cr);
+      cairo_destroy (cr);
+    }
+
+  if (img->cr_surface)
+    {
+      cairo_surface_destroy (img->cr_surface);
     }
 
   img->cr_data = pattern;
+  img->cr_surface = surface;
 }
 
 #endif	/* USE_CAIRO */
@@ -2432,6 +2465,12 @@ image_clear_image_1 (struct frame *f, struct image *img, int flags)
     {
       cairo_pattern_destroy (img->cr_data);
       img->cr_data = NULL;
+    }
+
+  if (img->cr_surface)
+    {
+      cairo_surface_destroy (img->cr_surface);
+      img->cr_surface = NULL;
     }
 #endif	/* USE_CAIRO */
 #ifdef HAVE_MACGUI

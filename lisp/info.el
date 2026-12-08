@@ -3004,7 +3004,7 @@ Value is the node name, a string."
 ;; LABEL := [^:,.]+ | <DEL>TEXT<DEL>
 ;; NODE  := [^:,.]+ | <DEL>TEXT<DEL>
 (defconst Info-node-ref-re
-  "\\(\\(\\(([^)]*)\\)?\\(\\([^]+\\)\\|\\([^:]+\\)\\)::\\)\\|\\(\\(\\([^]+\\)\\|\\([^:]+\\)\\):[ \n\t]*\\(([^)]*)\\)?\\(\\(\\([^]+\\)\\)\\|\\([^,.]+\\)\\)[ \t]*[.,]\\)\\)"
+  "\\(\\(\\(([^)]*)\\)?\\(\\([^]+\\)\\|\\([^:]+\\)\\)::\\)\\|\\(\\(\\([^]+\\)\\|\\([^:]+\\)\\):[ \n\t]*\\(([^)]*)\\)?\\(\\(\\([^]+\\)\\)\\|\\([^,.]+\\)\\)[ \t]*[.,]?\\)\\)"
   "Regexp to match an Info node reference in a cross-reference or a menu.
 Supports labels and node names quoted with DEL characters.")
 
@@ -5513,10 +5513,13 @@ and so should be rendered as makeinfo produced them.")
                  (if (and Info-fontify-visited-nodes
                           (save-match-data
                             (let* ((node (buffer-substring node-beg node-end))
+                                   (quoted (string-prefix-p "" node))
                                    ;; Remove DEL-quoting, if any
                                    (node (string-replace "" "" node))
 				   (external-link-p
-				    (string-match "\\`(\\([^)]+\\))\\([^)]*\\)" node))
+                                    (and (not quoted)
+				         (string-match
+                                          "\\`(\\([^)]+\\))\\([^)]*\\)" node)))
 				   (file (if external-link-p
 					     (file-name-nondirectory
 					      (match-string-no-properties 1 node))
@@ -5556,8 +5559,8 @@ and so should be rendered as makeinfo produced them.")
 				   (if (>= 22 (- (or (match-end 4)
                                                      (match-end 8))
 						 (match-beginning 0)))
-				       '(space :align-to 24)
-				     '(space :width 2)))
+				       '(space :align-to (24 . width))
+				     '(space :width (2 . width))))
 		(setq cont (looking-at "."))
                 ;; Align continuation lines.
 		(while (and (= (forward-line 1) 0)
@@ -5567,8 +5570,8 @@ and so should be rendered as makeinfo produced them.")
 		  (put-text-property (1- (match-end 1)) (match-end 1)
 				     'display
 				     (if cont
-					 '(space :align-to 26)
-				       '(space :align-to 24)))
+					 '(space :align-to (26 . width))
+				       '(space :align-to (24 . width))))
 		  (setq cont t)))))))
 
       ;; Fontify menu headers

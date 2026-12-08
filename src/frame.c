@@ -3637,23 +3637,24 @@ for how to proceed.  */)
   return Qnil;
 }
 
-DEFUN ("frame-visible-p", Fframe_visible_p, Sframe_visible_p,
-       1, 1, 0,
+/* Return t if frame F is "visible", 'icon' if F is iconified, nil
+   otherwise.  */
+static Lisp_Object
+frame_visible_p (struct frame *f)
+{
+  return FRAME_VISIBLE_P (f) ? Qt : FRAME_ICONIFIED_P (f) ? Qicon : Qnil;
+}
+
+DEFUN ("frame-visible-p", Fframe_visible_p, Sframe_visible_p, 0, 1, 0,
        doc: /* Return t if FRAME is \"visible\" (actually in use for display).
+FRAME must specify a live frame and defaults to the selected one.
 Return the symbol `icon' if FRAME is iconified or \"minimized\".
 Return nil if FRAME was made invisible, via `make-frame-invisible'.
 On graphical displays, invisible frames are not updated and are
 usually not displayed at all, even in a window system's \"taskbar\".  */)
   (Lisp_Object frame)
 {
-  CHECK_LIVE_FRAME (frame);
-  struct frame *f = XFRAME (frame);
-
-  if (FRAME_VISIBLE_P (f))
-    return Qt;
-  if (FRAME_ICONIFIED_P (f))
-    return Qicon;
-  return Qnil;
+  return frame_visible_p (decode_live_frame (frame));
 }
 
 DEFUN ("visible-frame-list", Fvisible_frame_list, Svisible_frame_list,
@@ -4075,7 +4076,7 @@ store_frame_param (struct frame *f, Lisp_Object prop, Lisp_Object val)
     }
 }
 
-/* Return color matches UNSPEC on frame F or nil if UNSPEC
+/* Return color matching UNSPEC on frame F or UNSPEC if UNSPEC
    is not an unspecified foreground or background color.  */
 
 static Lisp_Object
@@ -4084,7 +4085,7 @@ frame_unspecified_color (struct frame *f, Lisp_Object unspec)
   return (!strncmp (SSDATA (unspec), unspecified_bg, SBYTES (unspec))
 	  ? tty_color_name (f, FRAME_BACKGROUND_PIXEL (f))
 	  : (!strncmp (SSDATA (unspec), unspecified_fg, SBYTES (unspec))
-	     ? tty_color_name (f, FRAME_FOREGROUND_PIXEL (f)) : Qnil));
+	     ? tty_color_name (f, FRAME_FOREGROUND_PIXEL (f)) : unspec));
 }
 
 /* Connect the frame-parameter names for frames to the ways of passing
@@ -4282,26 +4283,11 @@ frame_get_param_value (struct frame *f, Lisp_Object parameter)
 	case NAME:
 	  return f->name;
 	case WIDTH:
-	  /* It's questionable whether here we should report the value
-	     of f->new_width (and f->new_height below) but we've done
-	     that in the past, so let's keep it.  Note that a value of
-	     -1 for either of these means that no new size was
-	     requested.  But check f->new_size before to make sure that
-	     f->new_width and f->new_height are not ones requested by
-	     adjust_frame_size.  */
-	  {
-	    int width = ((f->new_size_p && f->new_width >= 0)
-			 ? f->new_width / FRAME_COLUMN_WIDTH (f)
-			 : FRAME_COLS(f));
-	    return make_fixnum (width);
-	  }
+	  /* Same code as Fframe_text_cols.  */
+	  return make_fixnum (FRAME_COLS (f));
 	case HEIGHT:
-	  {
-	    int height = ((f->new_size_p && f->new_height >= 0)
-			  ? f->new_height / FRAME_LINE_HEIGHT (f)
-			  : FRAME_LINES (f));
-	    return make_fixnum (height);
-	  }
+	  /* Same code as Fframe_text_lines.  */
+	  return make_fixnum (FRAME_LINES (f));
 	case MODELINE:
 	  return (FRAME_WANTS_MODELINE_P (f) ? Qt : Qnil);
 	case UNSPLITTABLE:
@@ -4311,12 +4297,7 @@ frame_get_param_value (struct frame *f, Lisp_Object parameter)
 	case BURIED_BUFFER_LIST:
 	  return f->buried_buffer_list;
 	case VISIBILITY:
-	  if (FRAME_WINDOW_P (f))
-	    return (FRAME_VISIBLE_P (f)
-		    ? Qt
-		    : (FRAME_ICONIFIED_P (f) ? Qicon : Qnil));
-	  else
-	    return (FRAME_VISIBLE_P (f) ? Qt : Qnil);
+	  return frame_visible_p (f);
 
 	  /* Convert graphic frame parameters.  */
 #ifdef HAVE_WINDOW_SYSTEM
@@ -4328,7 +4309,7 @@ frame_get_param_value (struct frame *f, Lisp_Object parameter)
 	    return make_fixnum (0);
 	  break;
 
-	  /* From the prior gui_report_frame_params  */
+	  /* From the prior gui_report_frame_params.  */
 	  /* I think this should be done with a hook.  */
 	case LEFT:
 	  if (FRAME_WINDOW_P (f))
@@ -4406,7 +4387,7 @@ frame_get_param_value (struct frame *f, Lisp_Object parameter)
 	  if (FRAME_WINDOW_P (f))
 	    {
 #ifdef USE_X_TOOLKIT
-	     /* Tooltip frame may not have this widget.  */
+	     /* Tooltip frames may not have this widget.  */
 	     if (FRAME_X_OUTPUT (f)->widget)
 #endif /* USE_X_TOOLKIT */
 	     return make_formatted_string
@@ -4438,7 +4419,7 @@ frame_get_param_value (struct frame *f, Lisp_Object parameter)
 	  if (FRAME_WINDOW_P (f))
 	    return FRAME_TOOL_BAR_POSITION (f);
 	  break;
-	  /* End from the prior gui_report_frame_params  */
+	  /* End of the prior gui_report_frame_params.  */
 #endif /* HAVE_WINDOW_SYSTEM */
 
 	  /* Convert non-graphic frame parameters.  */
@@ -4871,9 +4852,11 @@ check_frame_pixels (Lisp_Object size, Lisp_Object pixelwise, int item_size)
 DEFUN ("set-frame-height", Fset_frame_height, Sset_frame_height, 2, 4,
        "(set-frame-property--interactive \"Frame height: \" (frame-height))",
        doc: /* Set text height of frame FRAME to HEIGHT lines.
-Optional third arg PRETEND non-nil means that redisplay should use
-HEIGHT lines but that the idea of the actual height of the frame should
-not be changed.
+FRAME must specify a live frame and defaults to the selected one.
+
+Signal an error if FRAME is a root frame of a TTY terminal.  For
+debugging purposes, optional third argument PRETEND non-nil lets you
+shrink the height of FRAME in that case.
 
 Optional fourth argument PIXELWISE non-nil means that FRAME should be
 HEIGHT pixels high.  Note: When `frame-resize-pixelwise' is nil, some
@@ -4881,18 +4864,21 @@ window managers may refuse to honor a HEIGHT that is not an integer
 multiple of the default frame font height.
 
 When called interactively, HEIGHT is the numeric prefix and the
-currently selected frame will be set to this height.
-
-If FRAME is nil, it defaults to the selected frame.  */)
+currently selected frame will be set to this height.  */)
   (Lisp_Object frame, Lisp_Object height, Lisp_Object pretend, Lisp_Object pixelwise)
 {
   struct frame *f = decode_live_frame (frame);
   int text_height
     = check_frame_pixels (height, pixelwise, FRAME_LINE_HEIGHT (f));
 
-  /* With INHIBIT 1 pass correct text width to adjust_frame_size.  */
-  adjust_frame_size
-    (f, FRAME_TEXT_WIDTH (f), text_height, 1, !NILP (pretend), Qheight);
+  if (FRAME_WINDOW_P (f)
+      || (is_tty_frame (f)
+	  && (FRAME_PARENT_FRAME (f)
+	      || (!NILP (pretend) && text_height <= FRAME_TEXT_HEIGHT (f)))))
+    adjust_frame_size
+      (f, FRAME_TEXT_WIDTH (f), text_height, 1, !NILP (pretend), Qheight);
+  else
+    error ("Cannot set height of tty root frame");
 
   return Qnil;
 }
@@ -4900,9 +4886,11 @@ If FRAME is nil, it defaults to the selected frame.  */)
 DEFUN ("set-frame-width", Fset_frame_width, Sset_frame_width, 2, 4,
        "(set-frame-property--interactive \"Frame width: \" (frame-width))",
        doc: /* Set text width of frame FRAME to WIDTH columns.
-Optional third arg PRETEND non-nil means that redisplay should use WIDTH
-columns but that the idea of the actual width of the frame should not
-be changed.
+FRAME must specify a live frame and defaults to the selected one.
+
+Signal an error if FRAME is a root frame of a TTY terminal.  For
+debugging purposes, optional third argument PRETEND non-nil lets you
+shrink the width of FRAME in that case.
 
 Optional fourth argument PIXELWISE non-nil means that FRAME should be
 WIDTH pixels wide.  Note: When `frame-resize-pixelwise' is nil, some
@@ -4910,41 +4898,50 @@ window managers may refuse to honor a WIDTH that is not an integer
 multiple of the default frame font width.
 
 When called interactively, WIDTH is the numeric prefix and the
-currently selected frame will be set to this width.
-
-If FRAME is nil, it defaults to the selected frame.  */)
+currently selected frame will be set to this width.  */)
   (Lisp_Object frame, Lisp_Object width, Lisp_Object pretend, Lisp_Object pixelwise)
 {
   struct frame *f = decode_live_frame (frame);
   int text_width
     = check_frame_pixels (width, pixelwise, FRAME_COLUMN_WIDTH (f));
 
-  /* With INHIBIT 1 pass correct text height to adjust_frame_size.  */
-  adjust_frame_size
-    (f, text_width, FRAME_TEXT_HEIGHT (f), 1, !NILP (pretend), Qwidth);
+  if (FRAME_WINDOW_P (f)
+      || (is_tty_frame (f)
+	  && (FRAME_PARENT_FRAME (f)
+	      || (!NILP (pretend) && text_width <= FRAME_TEXT_WIDTH (f)))))
+    adjust_frame_size
+      (f, text_width, FRAME_TEXT_HEIGHT (f), 1, !NILP (pretend), Qwidth);
+  else
+    error ("Cannot set width of tty root frame");
 
   return Qnil;
 }
 
 DEFUN ("set-frame-size", Fset_frame_size, Sset_frame_size, 3, 4, 0,
        doc: /* Set text size of FRAME to WIDTH by HEIGHT, measured in characters.
+FRAME must specify a live frame and defaults to the selected one.
+
 Optional argument PIXELWISE non-nil means to measure in pixels.  Note:
 When `frame-resize-pixelwise' is nil, some window managers may refuse to
 honor a WIDTH that is not an integer multiple of the default frame font
 width or a HEIGHT that is not an integer multiple of the default frame
-font height.
-
-If FRAME is nil, it defaults to the selected frame.  */)
+font height.  */)
   (Lisp_Object frame, Lisp_Object width, Lisp_Object height, Lisp_Object pixelwise)
 {
   struct frame *f = decode_live_frame (frame);
-  int text_width
-    = check_frame_pixels (width, pixelwise, FRAME_COLUMN_WIDTH (f));
-  int text_height
-    = check_frame_pixels (height, pixelwise, FRAME_LINE_HEIGHT (f));
 
-  /* PRETEND is always false here.  */
-  adjust_frame_size (f, text_width, text_height, 1, false, Qsize);
+  if (FRAME_WINDOW_P (f) || is_tty_child_frame (f))
+    {
+      int text_width
+	= check_frame_pixels (width, pixelwise, FRAME_COLUMN_WIDTH (f));
+      int text_height
+	= check_frame_pixels (height, pixelwise, FRAME_LINE_HEIGHT (f));
+
+      /* PRETEND is always false here.  */
+      adjust_frame_size (f, text_width, text_height, 1, false, Qsize);
+    }
+  else
+    error ("Cannot set size of tty root frame");
 
   return Qnil;
 }
@@ -6472,7 +6469,7 @@ DEFUN ("x-get-resource", Fx_get_resource, Sx_get_resource, 2, 4, 0,
        doc: /* Return the value of ATTRIBUTE, of class CLASS, from the X defaults database.
 This uses `INSTANCE.ATTRIBUTE' as the key and `Emacs.CLASS' as the
 class, where INSTANCE is the name under which Emacs was invoked, or
-the name specified by the `-name' or `-rn' command-line arguments.
+the name specified by the `-name' command-line argument.
 
 The optional arguments COMPONENT and SUBCLASS add to the key and the
 class, respectively.  You must specify both of them or neither.
@@ -7550,9 +7547,8 @@ syms_of_frame (void)
     doc: /* The name Emacs uses to look up X resources.
 `x-get-resource' uses this as the first component of the instance name
 when requesting resource values.
-Emacs initially sets `x-resource-name' to the name under which Emacs
-was invoked, or to the value specified with the `-name' or `-rn'
-switches, if present.
+Emacs initially sets `x-resource-name' to the name under which Emacs was
+invoked, or to the value specified with the `-name' switch, if present.
 
 It may be useful to bind this variable locally around a call
 to `x-get-resource'.  See also the variable `x-resource-class'.  */);

@@ -2886,7 +2886,7 @@ static const struct socket_options {
   /* Option number SO_...  */
   int optnum;
   enum { SOPT_UNKNOWN, SOPT_BOOL, SOPT_INT, SOPT_IFNAME, SOPT_LINGER } opttype;
-  enum { OPIX_NONE = 0, OPIX_MISC = 1, OPIX_REUSEADDR = 2 } optbit;
+  enum { OPIX_NONE = 0, OPIX_MISC = 1, OPIX_REUSEADDR = 2, OPIX_KEEPALIVE = 3 } optbit;
 } socket_options[] =
   {
 #ifdef SO_BINDTODEVICE
@@ -2899,7 +2899,19 @@ static const struct socket_options {
     { ":dontroute", SOL_SOCKET, SO_DONTROUTE, SOPT_BOOL, OPIX_MISC },
 #endif
 #ifdef SO_KEEPALIVE
-    { ":keepalive", SOL_SOCKET, SO_KEEPALIVE, SOPT_BOOL, OPIX_MISC },
+    { ":keepalive", SOL_SOCKET, SO_KEEPALIVE, SOPT_BOOL, OPIX_KEEPALIVE },
+#endif
+#ifdef TCP_KEEPIDLE
+    { ":keepalive-idle", IPPROTO_TCP, TCP_KEEPIDLE, SOPT_INT, OPIX_KEEPALIVE },
+#elif defined (TCP_KEEPALIVE)
+    /* macOS.  */
+    { ":keepalive-idle", IPPROTO_TCP, TCP_KEEPALIVE, SOPT_INT, OPIX_KEEPALIVE },
+#endif
+#ifdef TCP_KEEPINTVL
+    { ":keepalive-interval", IPPROTO_TCP, TCP_KEEPINTVL, SOPT_INT, OPIX_KEEPALIVE },
+#endif
+#ifdef TCP_KEEPCNT
+    { ":keepalive-count", IPPROTO_TCP, TCP_KEEPCNT, SOPT_INT, OPIX_KEEPALIVE },
 #endif
 #ifdef SO_LINGER
     { ":linger", SOL_SOCKET, SO_LINGER, SOPT_LINGER, OPIX_MISC },
@@ -3581,27 +3593,31 @@ connect_network_socket (Lisp_Object proc, Lisp_Object addrinfos,
 #endif
 	      )
 	    {
-	      struct sockaddr_in sa1;
+	      /* This has to be sockaddr_storage because Winsock errors
+		 if the structure is too small.  */
+	      struct sockaddr_storage sa1;
 	      socklen_t len1 = sizeof (sa1);
 #ifdef AF_INET6
 	      /* The code below assumes the port is at the same offset
 		 and of the same width in both IPv4 and IPv6
 		 structures, but the standards don't guarantee that,
 		 so verify it here.  */
+	      struct sockaddr_in sa4;
 	      struct sockaddr_in6 sa6;
 	      static_assert ((offsetof (struct sockaddr_in, sin_port)
 			      == offsetof (struct sockaddr_in6, sin6_port))
-			     && sizeof (sa1.sin_port) == sizeof (sa6.sin6_port));
+			     && sizeof (sa4.sin_port) == sizeof (sa6.sin6_port));
 #endif
 	      DECLARE_POINTER_ALIAS (psa1, struct sockaddr, &sa1);
 	      if (getsockname (s, psa1, &len1) == 0)
 		{
-		  Lisp_Object service = make_fixnum (ntohs (sa1.sin_port));
+		  DECLARE_POINTER_ALIAS (psin, struct sockaddr_in, &sa1);
+		  Lisp_Object service = make_fixnum (ntohs (psin->sin_port));
 		  contact = plist_put (contact, QCservice, service);
 		  /* Save the port number so that we can stash it in
 		     the process object later.  */
 		  DECLARE_POINTER_ALIAS (psa, struct sockaddr_in, sa);
-		  psa->sin_port = sa1.sin_port;
+		  psa->sin_port = psin->sin_port;
 		}
 	    }
 #endif
@@ -3952,8 +3968,11 @@ The following network options can be specified for this connection:
 
 :broadcast BOOL    -- Allow send and receive of datagram broadcasts.
 :dontroute BOOL    -- Only send to directly connected hosts.
-:keepalive BOOL    -- Send keep-alive messages on network stream.
 :nodelay BOOL      -- Set TCP_NODELAY on the network socket.
+:keepalive BOOL         -- Send keep-alive messages on network stream.
+:keepalive-idle INT     -- Set keep-alive idle time.
+:keepalive-interval INT -- Set keep-alive message interval.
+:keepalive-count INT    -- Set keep-alive probe count.
 :linger BOOL or TIMEOUT -- Send queued messages before closing.
 :oobinline BOOL    -- Place out-of-band data in receive data stream.
 :priority INT      -- Set protocol defined priority for sent packets.
@@ -5472,7 +5491,10 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
 	  {
 	    p = XPROCESS (aproc);
 
-	    if (! wait_proc || p == wait_proc)
+	    if (! wait_proc || p == wait_proc
+		|| ! just_wait_proc ) /* Allow async DNS and TLS
+	       handshakes to proceed when not waiting on only a single
+	       process (Bug#82133).  */
 	      {
 #ifdef HAVE_GETADDRINFO_A
 		/* Check for pending DNS requests. */
@@ -6185,12 +6207,14 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
 		 entire process, which may not be the right thing; see
 		 w32.c.  Use getpeername instead.  */
 	      {
-		struct sockaddr pname;
+		/* This has to be sockaddr_storage, because Winsock
+		   errors if the buffer is too small.  */
+		struct sockaddr_storage pname;
 		socklen_t pnamelen = sizeof (pname);
-
+		DECLARE_POINTER_ALIAS (ppname, struct sockaddr, &pname);
 		/* If connection failed, getpeername will fail.  */
 		xerrno = 0;
-		if (getpeername (channel, &pname, &pnamelen) < 0)
+		if (getpeername (channel, ppname, &pnamelen) < 0)
 		  {
 		    /* Obtain connect failure code through error slippage.  */
 		    char dummy;

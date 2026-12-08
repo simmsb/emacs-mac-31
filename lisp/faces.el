@@ -1717,7 +1717,7 @@ function for defining FACE and recalculating its attributes."
       (put face 'face-override-spec nil))
   ;; If we reset the face based on its custom spec, it is unmodified
   ;; as far as Custom is concerned.
-  (unless (eq face 'face-override-spec)
+  (unless (eq spec-type 'face-override-spec)
     (put face 'face-modified nil))
   ;; Initialize the face if it does not exist, then recalculate.
   (make-empty-face face)
@@ -2788,6 +2788,15 @@ Use the face `mode-line-highlight' for features that can be selected."
   '((t (:weight bold)))
   "Face used for buffer identification parts of the mode line."
   :version "22.1"
+  :group 'mode-line-faces
+  :group 'basic-faces)
+
+(defface mode-line-recursive-edit
+  '((t :inherit font-lock-warning-face))
+  "Face used for the recursive edit indicator in the mode line.
+This is the face applied to the \"[\" and \"]\" brackets that appear
+around the modes in the mode line when Emacs is in a recursive edit."
+  :version "32.1"
   :group 'mode-line-faces
   :group 'basic-faces)
 

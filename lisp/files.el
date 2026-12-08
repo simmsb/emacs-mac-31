@@ -147,7 +147,8 @@ This variable is relevant only if `backup-by-copying' is nil."
   :local 'permanent-only
   :group 'backup)
 
-(defcustom backup-by-copying-when-privileged-mismatch 200
+(defcustom backup-by-copying-when-privileged-mismatch
+  (if (eq system-type 'darwin) 500 999)
   "Non-nil means create backups by copying to preserve a privileged owner.
 Renaming may still be used (subject to control of other variables)
 when it would not result in changing the owner of the file or if the
@@ -155,9 +156,12 @@ user id and group id of the file are both greater than the value of
 this variable.  This is useful when low-numbered uid's and gid's are
 used for special system users (such as root) that must maintain
 ownership of certain files.
+MS-Windows doesn't associate a group with file ownership;
+thus, the group id is not checked on MS-Windows systems.
 This variable is relevant only if `backup-by-copying' and
 `backup-by-copying-when-mismatch' are nil."
   :type '(choice (const nil) integer)
+  :version "32.1"
   :group 'backup)
 
 (defvar backup-enable-predicate 'normal-backup-enable-predicate
@@ -1464,7 +1468,7 @@ reuse only a connection that is already open.
 
 Return nil or a string identifying the remote connection
 \(ideally a prefix of FILE).  Return nil if FILE is a relative
-file name.
+file name.  Return nil if FILE is nil.
 
 When IDENTIFICATION is nil, the returned string is a complete
 remote identifier: with components method, user, and host.  The
@@ -1498,7 +1502,8 @@ Tip: You can use this expansion of remote identifier components
      returns a remote file name for file \"/bin/sh\" that has the
      same remote identifier as FILE but expanded; a name such as
      \"/sudo:root@myhost:/bin/sh\"."
-  (when-let* ((handler (find-file-name-handler file 'file-remote-p)))
+  (when-let* ((file)
+              (handler (find-file-name-handler file 'file-remote-p)))
     (funcall handler 'file-remote-p file identification connected)))
 
 ;; Probably this entire variable should be obsolete now, in favor of
@@ -3295,6 +3300,7 @@ ARC\\|ZIP\\|LZH\\|LHA\\|ZOO\\|[JEW]AR\\|XPI\\|RAR\\|CBR\\|7Z\\|SQUASHFS\\)\\'" .
     ;; e.g. in /etc/npmrc files.
     ("npmrc\\'" . conf-npmrc-mode)
     ("/\\.redshift\\.conf\\'" . conf-windows-mode)
+    ("/\\.buckconfig\\(?:\\.local\\)?\\'" . conf-mode)
     ("\\`/etc/\\(?:DIR_COLORS\\|ethers\\|.?fstab\\|.*hosts\\|lesskey\\|login\\.?de\\(?:fs\\|vperm\\)\\|magic\\|mtab\\|pam\\.d/.*\\|permissions\\(?:\\.d/.+\\)?\\|protocols\\|rpc\\|services\\)\\'" . conf-space-mode)
     ("\\`/etc/\\(?:acpid?/.+\\|aliases\\(?:\\.d/.+\\)?\\|default/.+\\|group-?\\|hosts\\..+\\|inittab\\|ksysguarddrc\\|opera6rc\\|passwd-?\\|shadow-?\\|sysconfig/.+\\)\\'" . conf-mode)
     ;; ChangeLog.old etc.  Other change-log-mode entries are above;
@@ -3563,44 +3569,42 @@ If FUNCTION is nil, then it is not called.")
   "Upper limit on `magic-mode-alist' regexp matches.
 Also applies to `magic-fallback-mode-alist'.")
 
-(defun set-auto-mode--find-matching-alist-entry (alist name case-insensitive)
+(defun set-auto-mode--from-matching-alist-entry ( alist name case-insensitive
+                                                  keep-mode-if-same dir-local)
   "Find first matching entry in ALIST for file NAME.
 
 If CASE-INSENSITIVE, the file system of file NAME is case-insensitive."
-  (let (mode)
-    (while name
-      (let ((newmode
-             (if case-insensitive
-                 ;; Filesystem is case-insensitive.
-                 (let ((case-fold-search t))
-                   (assoc-default name alist 'string-match))
-               ;; Filesystem is case-sensitive.
-               (or
-                ;; First match case-sensitively.
-                (let ((case-fold-search nil))
-                  (assoc-default name alist 'string-match))
-                ;; Fallback to case-insensitive match.
-                (and auto-mode-case-fold
-                     (let ((case-fold-search t))
-                       (assoc-default name alist 'string-match)))))))
-        (when newmode
-          (when mode
-            ;; We had already found a mode but in a (REGEXP MODE t)
-            ;; entry, so we still have to run MODE.  Let's do it now.
-            ;; FIXME: It's kind of ugly to run the function here.
-            ;; An alternative could be to return a list of functions and
-            ;; callers.
-            (set-auto-mode-0 mode t))
-          (setq mode newmode))
-        (if (and newmode
-                 (not (functionp newmode))
-                 (consp newmode)
-                 (cadr newmode))
-            ;; It's a (REGEXP MODE t): Keep looking but remember the MODE.
-            (setq mode (car newmode)
-                  name (substring name 0 (match-beginning 0)))
-          (setq name nil))))
-    mode))
+  (let (was-set)
+    (while
+        (let* ((newmode
+                (if case-insensitive
+                    ;; Filesystem is case-insensitive.
+                    (let ((case-fold-search t))
+                      (assoc-default name alist 'string-match))
+                  ;; Filesystem is case-sensitive.
+                  (or
+                   ;; First match case-sensitively.
+                   (let ((case-fold-search nil))
+                     (assoc-default name alist 'string-match))
+                   ;; Fallback to case-insensitive match.
+                   (and auto-mode-case-fold
+                        (let ((case-fold-search t))
+                         (assoc-default name alist 'string-match)))))))
+          (when newmode
+            (let* ((mode-t ;; Is it a (REGEXP MODE NON-NIL) entry?
+                    (and (not (functionp newmode))
+                         (consp newmode) (cadr newmode)))
+                   (mode (if (null mode-t) newmode
+                           (setq name (substring name 0 (match-beginning 0)))
+                           (car newmode))))
+              (when mode
+                (if (and dir-local
+                         (not (set-auto-mode--dir-local-valid-p mode)))
+                    (message "Ignoring invalid mode `%S'" mode)
+                  (set-auto-mode-0 mode keep-mode-if-same)
+                  (setq was-set t)))
+              mode-t))))
+    was-set))
 
 (defun set-auto-mode--apply-alist (alist keep-mode-if-same dir-local)
   "Helper function for `set-auto-mode'.
@@ -3612,8 +3616,7 @@ Return non-nil if the mode was set, nil otherwise.
 DIR-LOCAL non-nil means this call is via directory-locals, and
 extra checks should be done."
   (if buffer-file-name
-      (let (mode
-            (name buffer-file-name)
+      (let ((name buffer-file-name)
             (remote-id (file-remote-p buffer-file-name))
             (case-insensitive-p (file-name-case-insensitive-p
                                  buffer-file-name)))
@@ -3623,15 +3626,8 @@ extra checks should be done."
         (when (and (stringp remote-id)
                    (string-match (regexp-quote remote-id) name))
           (setq name (substring name (match-end 0))))
-        (setq mode (set-auto-mode--find-matching-alist-entry
-                    alist name case-insensitive-p))
-        (when (and dir-local mode
-                   (not (set-auto-mode--dir-local-valid-p mode)))
-          (message "Ignoring invalid mode `%S'" mode)
-          (setq mode nil))
-        (when mode
-          (set-auto-mode-0 mode keep-mode-if-same)
-          t))))
+        (set-auto-mode--from-matching-alist-entry
+         alist name case-insensitive-p keep-mode-if-same dir-local))))
 
 (defun set-auto-mode--dir-local-valid-p (mode)
   "Say whether MODE can be used in a .dir-local.el `auto-mode-alist'."
@@ -4869,27 +4865,47 @@ the \".dir-locals.el\".
 
 See Info node `(elisp)Directory Local Variables' for details.")
 
+(defun dir-locals--file-names ()
+  "Return the two file names that can hold directory local variable settings.
+The returned list is sorted by increasing priority: values specified in
+the second file (e.g., \".dir-locals-2.el\" for the current value in
+\"dir-locals-file\") take precedence over those in the first file (e.g.,
+\".dir-locals.el\").
+
+Note: the returned file names are already sanitized for MS-DOS."
+  (let* ((extension (file-name-extension dir-locals-file t))
+         (file-1 (if (eq system-type 'ms-dos)
+                     (dosified-file-name dir-locals-file)
+                   dir-locals-file))
+         (file-2 (concat (file-name-sans-extension file-1) "-2" extension)))
+    (list file-1 file-2)))
+
+;;;###autoload
+(defun dir-locals-file-p (filename)
+  "Return non-nil if FILENAME appears to be a \"dir-locals\" file."
+  (seq-some
+   (lambda (elt) (string-suffix-p elt filename)) (dir-locals--file-names)))
+
 (defun dir-locals--all-files (directory &optional base-el-only)
   "Return a list of all readable dir-locals files in DIRECTORY.
 The returned list is sorted by increasing priority.  That is,
 values specified in the last file should take precedence over
-those in the first."
+those in the first.
+If optional argument BASE-EL-ONLY is non-nil, return only the first
+file name from `dir-locals--file-names'.
+
+Return nil if DIRECTORY does not exist."
   (when (file-readable-p directory)
-    (let* ((file-1 (expand-file-name (if (eq system-type 'ms-dos)
-                                         (dosified-file-name dir-locals-file)
-                                       dir-locals-file)
-                                     directory))
-           (file-2 (when (string-match "\\.el\\'" file-1)
-                     (replace-match "-2.el" t nil file-1)))
-           out)
-      (dolist (f (or (and base-el-only (list file-1))
-                     ;; The order here is important.
-                     (list file-2 file-1)))
-        (when (and f
-                   (file-readable-p f)
-                   (file-regular-p f))
-          (push f out)))
-      out)))
+    (let* ((files (dir-locals--file-names))
+           (files (if base-el-only
+                      (seq-take files 1)
+                    files))
+           (paths (mapcar (lambda (elt) (expand-file-name elt directory)) files)))
+      (seq-filter (lambda (elt)
+                    (and elt
+                         (file-readable-p elt)
+                         (file-regular-p elt)))
+                  paths))))
 
 (defun dir-locals--base-file (directory)
   "Return readable `dir-locals-file' in DIRECTORY, or nil."
@@ -5499,8 +5515,11 @@ BACKUPNAME is the backup file name, which is the old file renamed."
 						   'integer)))
                                         (or (<= (file-attribute-user-id attr)
                                                 copy-when-priv-mismatch)
-                                            (<= (file-attribute-group-id attr)
-                                                copy-when-priv-mismatch)))))
+                                            ;; NTFS files do not have a separate Posix group.
+                                            ;; We use system-type as a stand-in for fs type.
+                                            (and (not (memq system-type '(cygwin windows-nt)))
+                                                 (<= (file-attribute-group-id attr)
+                                                     copy-when-priv-mismatch))))))
 			     (not (file-ownership-preserved-p real-file-name
 							      t)))))
 		   setmodes)
@@ -6933,21 +6952,28 @@ If FILE1 or FILE2 does not exist, the return value is unspecified."
                      (find-file-name-handler file2 'file-equal-p))))
     (if handler
         (funcall handler 'file-equal-p file1 file2)
-      (let (f1-attr f2-attr)
-        (and (setq f1-attr (file-attributes (file-truename file1)))
-	     (setq f2-attr (file-attributes (file-truename file2)))
-             (progn
-               ;; Haiku systems change the file's last access timestamp
-               ;; every time `stat' is called.  Make sure to not compare
-               ;; the timestamps in that case.
-               (or (equal f1-attr f2-attr)
-                   (when (and (eq system-type 'haiku)
-                              (consp (nthcdr 4 f1-attr))
-                              (consp (nthcdr 4 f2-attr)))
-                     (ignore-errors
-                       (setcar (nthcdr 4 f1-attr) nil)
-                       (setcar (nthcdr 4 f2-attr) nil))
-	             (equal f1-attr f2-attr)))))))))
+      (let ((f1 (file-truename file1))
+            (f2 (file-truename file2))
+            f1-attr f2-attr)
+        ;; Quick test of identical file names avoids 'file-attributes'
+        ;; test and also works around any possible race conditions which
+        ;; could change the files behind our back.
+        (or (string-equal (directory-file-name f1)
+                          (directory-file-name f2))
+            (and (setq f1-attr (file-attributes f1))
+	         (setq f2-attr (file-attributes f2))
+                 (progn
+                   ;; Haiku systems change the file's last access timestamp
+                   ;; every time `stat' is called.  Make sure to not compare
+                   ;; the timestamps in that case.
+                   (or (equal f1-attr f2-attr)
+                       (when (and (eq system-type 'haiku)
+                                  (consp (nthcdr 4 f1-attr))
+                                  (consp (nthcdr 4 f2-attr)))
+                         (ignore-errors
+                           (setcar (nthcdr 4 f1-attr) nil)
+                           (setcar (nthcdr 4 f2-attr) nil))
+	                 (equal f1-attr f2-attr))))))))))
 
 (defun file-in-directory-p (file dir)
   "Return non-nil if DIR is a parent directory of FILE.
@@ -8062,8 +8088,8 @@ default directory.  However, if FULL is non-nil, they are absolute."
   "Rules for finding \"sibling\" files.
 This is used by the `find-sibling-file' command.
 
-The value of this variable should a list (RULE1 RULE2 ...), where each
-RULE has the form (MATCH EXPANSION...).
+The value of this variable should be a list (RULE1 RULE2 ...), where
+each RULE has the form (MATCH EXPANSION...).
 
 MATCH is a regular expression that should match a file name which might
 have a sibling.  It can contain sub-expressions that will be used in
@@ -8521,9 +8547,11 @@ normally equivalent short `-D' option is just passed on to
 			 ;; quote switches that use patterns
 			 ;; such as "--ignore=PATTERN" (bug#71935).
 			 (mapconcat #'shell-quote-wildcard-pattern
-				    (if (stringp switches)
-					(split-string-and-unquote switches)
-				      switches)
+                                    (delete
+                                     "--"
+				     (if (stringp switches)
+					 (split-string-and-unquote switches)
+				       switches))
 				    " ")
 			 " -- "
 			 ;; Quote some characters that have
@@ -8548,11 +8576,13 @@ normally equivalent short `-D' option is just passed on to
 	    (apply #'call-process
 		   insert-directory-program nil (list t errfile) nil
 		   (append
-		    (if (listp switches) switches
-		      (unless (equal switches "")
-			;; Split the switches at any spaces so we can
-			;; pass separate options as separate args.
-			(split-string-and-unquote switches)))
+                    (delete
+                     "--"
+		     (if (listp switches) switches
+		       (unless (equal switches "")
+			 ;; Split the switches at any spaces so we can
+			 ;; pass separate options as separate args.
+			 (split-string-and-unquote switches))))
 		    ;; Avoid lossage if FILE starts with `-'.
 		    '("--")
 		    (list file)))))

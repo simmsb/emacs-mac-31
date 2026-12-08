@@ -208,13 +208,32 @@ of master file."
         (level 1)
         (highest-level 100)
         toc-entry index-entry next-buf buf
-        (verbatim-p (lambda ()
-                      (let ((syntax (save-match-data (syntax-ppss))))
-                        (or
-                         ;; This is for AUCTeX `LaTeX-mode':
-                         (nth 3 syntax)
-                         ;; This is for built-in `latex-mode':
-                         (nth 4 syntax))))))
+        (ignore-p
+         ;; We are inside `reftex-with-special-syntax' using
+         ;; `reftex-syntax-table' when we call `syntax-ppss' within
+         ;; `TeX-verbatim-p' or below for `latex-mode', so we have to
+         ;; switch back to major-mode's syntax table in order to get
+         ;; correct results.
+         (cond ((derived-mode-p 'LaTeX-mode)
+                ;; This is for AUCTeX `LaTeX-mode':
+                (lambda ()
+                  (and (fboundp 'TeX-verbatim-p)
+                       (boundp 'LaTeX-mode-syntax-table)
+                       (with-syntax-table LaTeX-mode-syntax-table
+                         (TeX-verbatim-p)))))
+               ;; This is for built-in `latex-mode':
+               ((derived-mode-p 'latex-mode)
+                (lambda ()
+                  (and (boundp 'tex-mode-syntax-table)
+                       (with-syntax-table tex-mode-syntax-table
+                         (let ((syntax (save-match-data
+                                         (syntax-ppss))))
+                           (or
+                            ;; Non-nil for \verb macro
+                            (nth 3 syntax)
+                            ;; Non-nil for verbatim environment
+                            (nth 4 syntax)))))))
+               (t #'ignore))))
 
     (catch 'exit
       (setq file-found (reftex-locate-file file "tex" master-dir))
@@ -266,7 +285,7 @@ of master file."
 
                 ;; It is a section
                 ((match-end 3)
-                 (unless (funcall verbatim-p)
+                 (unless (funcall ignore-p)
                    ;; Use the beginning as bound and not the end
                    ;; (i.e. (point)) because the section command might
                    ;; be the start of the current environment to be
@@ -298,7 +317,7 @@ of master file."
 
                 ;; It's an include or input
                 ((match-end 7)
-                 (unless (funcall verbatim-p)
+                 (unless (funcall ignore-p)
                    (setq include-file (reftex-match-string 7))
                    ;; Test if this file should be ignored
                    (unless (delq nil (mapcar
@@ -312,14 +331,14 @@ of master file."
 
                 ;; Appendix starts here
                 ((match-end 9)
-                 (unless (funcall verbatim-p)
+                 (unless (funcall ignore-p)
                    (reftex-init-section-numbers nil t)
                    (push (cons 'appendix t) docstruct)))
 
                 ;; Index entry
                 ((match-end 10)
                  (when (and reftex-support-index
-                            (not (funcall verbatim-p)))
+                            (not (funcall ignore-p)))
                    (setq index-entry (reftex-index-info file))
                    (when index-entry
                      (cl-pushnew (nth 1 index-entry) reftex--index-tags :test #'equal)
@@ -353,7 +372,7 @@ of master file."
              (goto-char 1)
              (when (and (re-search-forward
                          "\\(\\`\\|[\n\r]\\)[ \t]*\\\\begin{thebibliography}" nil t)
-                        (not (funcall verbatim-p)))
+                        (not (funcall ignore-p)))
                (push (cons 'thebib file) docstruct))
 
              ;; Find external document specifications
@@ -369,7 +388,7 @@ of master file."
                              ;; Mandatory file argument
                              "{\\([^}]+\\)}")
                      nil t)
-               (unless (funcall verbatim-p)
+               (unless (funcall ignore-p)
                  (push (list 'xr-doc (reftex-match-string 2)
                              (reftex-match-string 3))
                        docstruct)))
@@ -476,7 +495,12 @@ place!"
                     (save-match-data (funcall level-exp))
                   level-exp))
          (star (= ?* (char-after (match-end 3))))
-         (unnumbered (or star (< level 0)))
+         (unnumbered (or star
+                         (< level 0)
+                         ;; Cater for "addpart" from KOMA-Script which
+                         ;; has a 0 level in `reftex-section-levels' but
+                         ;; never produces a number:
+                         (equal macro "addpart")))
          (level (abs level))
          (section-number (reftex-section-number level unnumbered))
          (text1 (save-match-data
@@ -484,7 +508,18 @@ place!"
                     (reftex-context-substring prefix))))
          (literal (buffer-substring-no-properties
                    (1- (match-beginning 3))
-                   (min (point-max) (+ (match-end 0) (length text1) 1))))
+                   (if (member (reftex-match-string 3) '("Clause" "SubClause"))
+                       ;; Return macro incl. the opt. arg, if available:
+                       (save-excursion
+                         (goto-char (match-beginning 3))
+                         (skip-chars-forward "a-zA-Z")
+                         (when (= (following-char) ?\[)
+                           (condition-case nil
+                               (let ((forward-sexp-function nil))
+                                 (forward-sexp))
+                             (error nil)))
+                         (point))
+                     (min (point-max) (+ (match-end 0) (length text1) 1)))))
          ;; Literal can be too short since text1 too short. No big problem.
          (text (reftex-nicify-text text1)))
 
@@ -1064,10 +1099,12 @@ OPT-ARGS is a list of argument numbers which are optional."
 
 (defun reftex-context-substring (&optional to-end)
   "Return up to 150 chars from point.
-When point is just after a { or [, limit string to matching parenthesis."
+When point is just after a { or [, limit string to matching parenthesis.
+For \\Clause and \\SubClause macros provided by the contract.sty, return
+the value given to the title key in the optional argument."
   (cond
+   ;; Environment - find next \end
    (to-end
-    ;; Environment - find next \end
     (buffer-substring-no-properties
      (point)
      (min (+ (point) 150)
@@ -1076,8 +1113,8 @@ When point is just after a { or [, limit string to matching parenthesis."
             (if (re-search-forward "\\\\end{" nil t)
                 (match-beginning 0)
               (point-max))))))
+   ;; Inside a list - get only the list.
    ((memq (preceding-char) '(?\{ ?\[))
-    ;; Inside a list - get only the list.
     (buffer-substring-no-properties
      (point)
      (min (+ (point) 150)
@@ -1087,8 +1124,32 @@ When point is just after a { or [, limit string to matching parenthesis."
                 (up-list 1)
                 (1- (point)))
             (error (point-max))))))
+   ;; No list, check if there is context in the optional argument.
+   ;; Currently, only the `title' key of \Clause and \SubClause macros
+   ;; from contract.sty is recognized.
+   ((save-excursion
+      (goto-char (match-beginning 0))
+      (looking-at-p "[ \t]*\\\\\\(?:Sub\\)?Clause[ \t]*\\[[^]]*?title[ \t]*=[ \t{]*"))
+    (save-excursion
+      (save-match-data
+        (re-search-backward "title[ \t]*=[ \t{]*" (match-beginning 0) t)
+        (goto-char (match-end 0))
+        (buffer-substring-no-properties
+         (point)
+         (if (= (preceding-char) ?\{)
+             ;; Title value is enclosed in braces, so take that:
+             (condition-case nil
+                 (let ((forward-sexp-function nil))
+                   (up-list)
+                   (1- (point)))
+               (error (point-max)))
+           ;; No brace, so take everything until the next ',' or ']'
+           ;; which terminate the value and then trim the end:
+           (skip-chars-forward "^,]")
+           (skip-chars-backward " \t\n%")
+           (point))))))
+   ;; No list - just grab 150 characters
    (t
-    ;; no list - just grab 150 characters
     (buffer-substring-no-properties (point)
                                     (min (+ (point) 150) (point-max))))))
 
